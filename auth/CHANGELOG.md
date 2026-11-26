@@ -4,6 +4,21 @@ All notable changes to `@ask-marcel/office-auth` are documented here. The histor
 before the package split is in the root `CHANGELOG.md` (`ask-marcel-office-cli`
 2.8.0 and before).
 
+## Unreleased
+
+### Fixed: a session that a sign-in frequency of the tenant ended
+
+A Conditional Access sign-in frequency policy can end the sign-in session
+before the 24 hours. Entra then refuses the refresh token with `AADSTS70043`
+(`BadTokenDueToSignInFrequency`). The error said only `not_authenticated` (or
+`secondary_token_unavailable`) with no cause, so a caller could not tell a
+session that ended from a token that was never captured.
+
+- `AADSTS70043` now gives the cause `session_ended`, the same
+  as `AADSTS700084`. The error codes stay.
+- The error names the code that Entra gave, and says that a sign-in frequency
+  of the tenant can make the session shorter than about 24 hours.
+
 ## 1.0.0
 
 ### Added: the end of the sign-in session of about 24 hours

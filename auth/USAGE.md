@@ -75,6 +75,22 @@ renews itself. Only a browser sign-in starts a new session.
   `login` opens no browser while the session is good. With `--force`,
   `--force` wins.
 
+### A sign-in frequency of the tenant
+
+A tenant can end the session before the 24 hours with a Conditional Access
+sign-in frequency policy. Then Entra refuses the refresh token with
+`AADSTS70043` (`BadTokenDueToSignInFrequency`), some hours after the last full sign-in (with
+the second factor). One tenant showed `AADSTS70043` about 4 hours after it.
+
+- The error and the hint are the same as for `AADSTS700084`: they name the code
+  that Entra gave, and the line of the token helper adds
+  `"cause":"session_ended"`.
+- `session.endsAt` does not know the policy, so the session ends before it.
+- `login --renew` does not move the end of such a session. A sign-in from the
+  kept cookies does not satisfy the policy.
+- After the end, a plain `login` asks for the password and the second factor
+  again.
+
 ## The elevated token
 
 Five commands of the read package need the elevated token:

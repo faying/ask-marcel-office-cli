@@ -84,8 +84,9 @@ type CachedToken = {
   /**
    * The time (seconds since the epoch) of the browser sign-in that gave the
    * refresh token. Entra stops that refresh token about 24 hours later
-   * (AADSTS700084, proven 2026-11-19), and a redemption does not move the
-   * limit. Absent in a cache written before the time was kept: the end of the
+   * (AADSTS700084, proven 2026-11-19), or sooner when a sign-in frequency
+   * policy of the tenant applies (AADSTS70043), and a redemption does not move
+   * the limit. Absent in a cache written before the time was kept: the end of the
    * session is then not known.
    */
   signed_in_at?: number;
@@ -340,16 +341,25 @@ const failFastSecondaryMessage = (token: string, commands: ReadonlyArray<string>
 
 const RECAPTURE_VIA_LOGIN = 'Run `{auth-bin} login` to (re)capture it';
 
-// Entra's code for a refresh token past the end of its sign-in session: the
-// refresh token of a single-page app lives about 24 hours from the browser
-// sign-in, and a redemption does not move that limit (proven 2026-11-19).
-const SESSION_ENDED_AADSTS = 'AADSTS700084';
+// Entra's codes for a refresh token past the end of its sign-in session.
+// AADSTS700084: the refresh token of a single-page app lives about 24 hours
+// from the browser sign-in, and a redemption does not move that limit (proven
+// 2026-11-19). AADSTS70043 (BadTokenDueToSignInFrequency): a Conditional
+// Access sign-in frequency policy of the tenant ended the session before that
+// (seen about 4 hours after the browser sign-in, 2026-11-26).
+const SESSION_ENDED_AADSTS: ReadonlyArray<string> = ['AADSTS700084', 'AADSTS70043'];
+
+// The AADSTS number of a refused redemption. The message of the refusal names
+// it (`refresh failed (400, invalid_grant, AADSTS70043)`), and the cause
+// `session_ended` is only given with one of the codes above.
+const refusedAadsts = (failed: Result<AccessToken, AuthError> | undefined): string | undefined =>
+  failed !== undefined && !failed.ok && failed.error.type === 'auth_failed' ? /\bAADSTS\d+\b/.exec(failed.error.message)?.[0] : undefined;
 
 // The fail-fast text when Entra refused the redemption for that cause. It comes
 // from the result of the redemption, not from the logger, so the token helper
 // (whose logger is silent) gives it too.
 const sessionEndedMessage = (refused: string): string =>
-  `The sign-in session ended, so Entra refused to renew ${refused}. Microsoft limits the sign-in session of this client to about 24 hours after the browser sign-in, and a renewal does not move that limit. Run \`{auth-bin} login\` in a terminal: a plain login starts a new session. A command does not open a browser for this.`;
+  `The sign-in session ended, so Entra refused to renew ${refused}. Microsoft limits the sign-in session of this client to about 24 hours after the browser sign-in, or less when the tenant sets a sign-in frequency (Conditional Access), and a renewal does not move that limit. Run \`{auth-bin} login\` in a terminal: a plain login starts a new session. A command does not open a browser for this.`;
 const RECAPTURE_ELEVATED_VIA_LOGIN =
   'It carries no refresh token of its own, so re-capture it with `{auth-bin} login`: the login command self-escalates to a browser sign-in when the elevated token is missing. That sign-in needs a host with a display and may prompt, so unlike the other tiers this one cannot be refreshed non-interactively (a warm token cache does not imply warm browser-profile cookies).';
 
@@ -692,7 +702,7 @@ const createAuthLadder = (deps: AuthLadderDeps): TokenLadder => {
       const codes = await refusalCodes(res);
       logger.warn('auth.refresh.redeem_failed', { tier, status: res.status, ...codes });
       const detail = [res.status, codes.error, codes.aadsts].filter((part) => part !== undefined).join(', ');
-      const cause = codes.aadsts === SESSION_ENDED_AADSTS ? { cause: 'session_ended' as const } : {};
+      const cause = codes.aadsts !== undefined && SESSION_ENDED_AADSTS.includes(codes.aadsts) ? { cause: 'session_ended' as const } : {};
       return err({ type: 'auth_failed', message: `refresh failed (${detail})`, ...cause });
     }
     const answer = await readTokenAnswer(res);
@@ -830,7 +840,7 @@ const createAuthLadder = (deps: AuthLadderDeps): TokenLadder => {
   type FailFast = (failed?: Result<AccessToken, AuthError>) => Result<never, AuthError>;
   const secondaryUnavailable = (token: string, commands: ReadonlyArray<string>, remedy: string, failed?: Result<AccessToken, AuthError>): Result<never, AuthError> => {
     if (sessionEnded(failed)) {
-      const refused = `the ${token} token (${SESSION_ENDED_AADSTS})`;
+      const refused = `the ${token} token (${refusedAadsts(failed)})`;
       const message = sessionEndedMessage(refused) + neededByNote(commands, 'it');
       return err({ type: 'auth_failed', message, code: SECONDARY_TOKEN_UNAVAILABLE_CODE, cause: 'session_ended' });
     }
@@ -841,7 +851,7 @@ const createAuthLadder = (deps: AuthLadderDeps): TokenLadder => {
   const ic3Unavailable: FailFast = (failed) => secondaryUnavailable('ic3 (Teams chat history)', secondaryTokenCommands.ic3, RECAPTURE_VIA_LOGIN, failed);
   const notAuthenticated: FailFast = (failed) => {
     if (!sessionEnded(failed)) return err({ type: 'auth_failed', message: NOT_AUTHENTICATED_MESSAGE, code: NOT_AUTHENTICATED_CODE });
-    const message = sessionEndedMessage(`the basic (Microsoft Graph) token (${SESSION_ENDED_AADSTS})`);
+    const message = sessionEndedMessage(`the basic (Microsoft Graph) token (${refusedAadsts(failed)})`);
     return err({ type: 'auth_failed', message, code: NOT_AUTHENTICATED_CODE, cause: 'session_ended' });
   };
 
